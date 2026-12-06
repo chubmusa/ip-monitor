@@ -105,7 +105,7 @@ async def run_check(tid):
   t=db.get(Target,tid)
   if not t or not t.enabled:return
   ip,name=t.ip,t.name
- blocked=None;cd={};pd={"status":"not_started"};nd={};errors=[]
+ started=time.monotonic();blocked=None;cd={};pd={"status":"not_started"};nd={};errors=[]
  try:
   cd=await lists(ip);blocked=cd.get("blocked") if isinstance(cd.get("blocked"),bool) else None
   if cd.get("id"):
@@ -119,7 +119,7 @@ async def run_check(tid):
   t=db.get(Target,tid)
   if not t:return
   old=t.blocked;t.last_check=now();t.blocked=blocked;t.probe_status=pd.get("status","unknown");t.network_status=nd.get("status","error")
-  db.add(Check(target_id=tid,checked_at=now(),blocked=blocked,check_data=dump(cd),probe_data=dump(pd),network_data=dump(nd),error="\n".join(errors)));db.commit()
+  db.add(Check(target_id=tid,checked_at=now(),duration_ms=int((time.monotonic()-started)*1000),blocked=blocked,check_data=dump(cd),probe_data=dump(pd),network_data=dump(nd),error="\n".join(errors)));db.commit()
  try:
   if blocked is True and old is not True:await notify("🚨 IP Monitor: обнаружена блокировка\n"+ip+" "+name)
   elif blocked is False and old is True and os.getenv("TELEGRAM_NOTIFY_RECOVERY","true").lower()=="true":await notify("✅ IP Monitor: блокировка больше не определяется\n"+ip)
