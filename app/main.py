@@ -10,7 +10,7 @@ from fastapi import FastAPI,Depends,HTTPException,BackgroundTasks
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic,HTTPBasicCredentials
 from pydantic import BaseModel,Field
-from sqlalchemy import create_engine,String,Integer,Boolean,DateTime,Text,ForeignKey,select,desc
+from sqlalchemy import create_engine,String,Integer,Boolean,DateTime,Text,ForeignKey,select,desc,inspect,text
 from sqlalchemy.orm import DeclarativeBase,Mapped,mapped_column,relationship,sessionmaker
 logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"));log=logging.getLogger("ipmonitor")
 STATIC=Path(__file__).parent/"static"
@@ -25,6 +25,9 @@ class Target(Base):
  name:Mapped[str]=mapped_column(String(120),default="")
  notes:Mapped[str]=mapped_column(Text,default="")
  enabled:Mapped[bool]=mapped_column(Boolean,default=True)
+ interval_minutes:Mapped[int]=mapped_column(Integer,default=5)
+ notify_blocked:Mapped[bool]=mapped_column(Boolean,default=True)
+ notify_tcp:Mapped[bool]=mapped_column(Boolean,default=False)
  last_check:Mapped[Optional[datetime]]=mapped_column(DateTime(timezone=True),nullable=True)
  blocked:Mapped[Optional[bool]]=mapped_column(Boolean,nullable=True)
  probe_status:Mapped[str]=mapped_column(String(32),default="unknown")
@@ -43,16 +46,26 @@ class Check(Base):
  error:Mapped[str]=mapped_column(Text,default="")
  target:Mapped["Target"]=relationship(back_populates="checks")
 Base.metadata.create_all(engine)
+with engine.begin() as conn:
+ cols={c["name"] for c in inspect(engine).get_columns("targets")}
+ for col,ddl in [("interval_minutes","INTEGER NOT NULL DEFAULT 5"),("notify_blocked","BOOLEAN NOT NULL DEFAULT TRUE"),("notify_tcp","BOOLEAN NOT NULL DEFAULT FALSE")]:
+  if col not in cols:conn.execute(text(f"ALTER TABLE targets ADD COLUMN {col} {ddl}"))
 class TargetIn(BaseModel):
  ip:str
  name:str=Field("",max_length=120)
  notes:str=Field("",max_length=2000)
  enabled:bool=True
+ interval_minutes:int=Field(5,ge=1,le=1440)
+ notify_blocked:bool=True
+ notify_tcp:bool=False
 class TargetPatch(BaseModel):
  ip:Optional[str]=None
  name:Optional[str]=Field(None,max_length=120)
  notes:Optional[str]=Field(None,max_length=2000)
  enabled:Optional[bool]=None
+ interval_minutes:Optional[int]=Field(None,ge=1,le=1440)
+ notify_blocked:Optional[bool]=None
+ notify_tcp:Optional[bool]=None
 def auth(c:HTTPBasicCredentials|None=Depends(security)):
  if not c or not secrets.compare_digest(c.username,os.getenv("ADMIN_USERNAME","admin")) or not secrets.compare_digest(c.password,os.getenv("ADMIN_PASSWORD","change-me")):raise HTTPException(401,"Неверный логин или пароль",headers={"WWW-Authenticate":"Basic"})
  return c.username
@@ -108,6 +121,7 @@ async def run_check(tid):
   t=db.get(Target,tid)
   if not t or not t.enabled:return
   ip,name=t.ip,t.name
+  notify_blocked,notify_tcp=t.notify_blocked,t.notify_tcp
  started=time.monotonic();blocked=None;cd={};pd={"status":"not_started"};nd={};errors=[]
  try:
   cd=await lists(ip);blocked=cd.get("blocked") if isinstance(cd.get("blocked"),bool) else None
@@ -121,15 +135,22 @@ async def run_check(tid):
  with Session() as db:
   t=db.get(Target,tid)
   if not t:return
-  old=t.blocked;t.last_check=now();t.blocked=blocked;t.probe_status=pd.get("status","unknown");t.network_status=nd.get("status","error")
+  old=t.blocked;old_net=t.network_status;t.last_check=now();t.blocked=blocked;t.probe_status=pd.get("status","unknown");t.network_status=nd.get("status","error")
   db.add(Check(target_id=tid,checked_at=now(),duration_ms=int((time.monotonic()-started)*1000),blocked=blocked,check_data=dump(cd),probe_data=dump(pd),network_data=dump(nd),error="\n".join(errors)));db.commit()
  log.info("Check finished target_id=%s blocked=%s probe=%s network=%s errors=%s",tid,blocked,pd.get("status"),nd.get("status"),len(errors))
  try:
-  if blocked is True and old is not True:await notify("🚨 IP Monitor: обнаружена блокировка\n"+ip+" "+name)
-  elif blocked is False and old is True and os.getenv("TELEGRAM_NOTIFY_RECOVERY","true").lower()=="true":await notify("✅ IP Monitor: блокировка больше не определяется\n"+ip)
+  recovery=os.getenv("TELEGRAM_NOTIFY_RECOVERY","true").lower()=="true"
+  label=(name+" — " if name else "")
+  if notify_blocked and blocked is True and old is not True:await notify("🚨 IP Monitor: обнаружена блокировка\n"+label+ip)
+  elif notify_blocked and blocked is False and old is True and recovery:await notify("✅ IP Monitor: блокировка больше не определяется\n"+label+ip)
+  if notify_tcp and nd.get("status")=="unreachable" and old_net!="unreachable":await notify("🔴 IP Monitor: TCP не отвечает с сервера\n"+label+ip)
+  elif notify_tcp and nd.get("status")=="reachable" and old_net=="unreachable" and recovery:await notify("🟢 IP Monitor: TCP-доступность восстановлена\n"+label+ip)
  except Exception:log.exception("Telegram notify failed")
 async def check_all():
- with Session() as db:ids=list(db.scalars(select(Target.id).where(Target.enabled.is_(True))).all())
+ with Session() as db:
+  ts=db.scalars(select(Target).where(Target.enabled.is_(True))).all()
+  current=now()
+  ids=[t.id for t in ts if t.last_check is None or (current-t.last_check).total_seconds()>=t.interval_minutes*60]
  sem=asyncio.Semaphore(4)
  async def one(i):
   async with sem:
@@ -138,13 +159,13 @@ async def check_all():
  await asyncio.gather(*(one(i) for i in ids))
 @asynccontextmanager
 async def lifespan(app):
- scheduler.add_job(check_all,"interval",minutes=max(1,int(os.getenv("CHECK_INTERVAL_MINUTES","5"))),id="periodic",replace_existing=True,max_instances=1);scheduler.start()
+ scheduler.add_job(check_all,"interval",minutes=1,id="periodic",replace_existing=True,max_instances=1);scheduler.start()
  if os.getenv("CHECK_ON_STARTUP","true").lower()=="true":asyncio.create_task(check_all())
  yield;scheduler.shutdown(wait=False)
 app=FastAPI(title="IP Monitor",lifespan=lifespan)
 @app.get("/api/health")
 def health():return {"status":"ok"}
-def pack(t,last=None):return {"id":t.id,"ip":t.ip,"name":t.name,"notes":t.notes,"enabled":t.enabled,"last_check":t.last_check,"blocked":t.blocked,"probe_status":t.probe_status,"network_status":t.network_status,"duration_ms":last.duration_ms if last else None}
+def pack(t,last=None):return {"id":t.id,"ip":t.ip,"name":t.name,"notes":t.notes,"enabled":t.enabled,"interval_minutes":t.interval_minutes,"notify_blocked":t.notify_blocked,"notify_tcp":t.notify_tcp,"last_check":t.last_check,"blocked":t.blocked,"probe_status":t.probe_status,"network_status":t.network_status,"duration_ms":last.duration_ms if last else None}
 @app.get("/api/targets")
 def get_targets(user=Depends(auth)):
  with Session() as db:
@@ -155,7 +176,7 @@ def add(data:TargetIn,background_tasks:BackgroundTasks,user=Depends(auth)):
  ip=norm_ip(data.ip)
  with Session() as db:
   if db.scalar(select(Target).where(Target.ip==ip)):raise HTTPException(409,"IP уже добавлен")
-  t=Target(ip=ip,name=data.name.strip(),notes=data.notes.strip(),enabled=data.enabled);db.add(t);db.commit();db.refresh(t);tid=t.id
+  t=Target(ip=ip,name=data.name.strip(),notes=data.notes.strip(),enabled=data.enabled,interval_minutes=data.interval_minutes,notify_blocked=data.notify_blocked,notify_tcp=data.notify_tcp);db.add(t);db.commit();db.refresh(t);tid=t.id
  background_tasks.add_task(run_check,tid);return {"id":tid,"ip":ip}
 @app.get("/api/targets/{tid}")
 def detail(tid:int,user=Depends(auth)):
@@ -180,6 +201,9 @@ def patch(tid:int,data:TargetPatch,background_tasks:BackgroundTasks,user=Depends
   if "name" in changes and changes["name"] is not None:t.name=changes["name"].strip()
   if "notes" in changes and changes["notes"] is not None:t.notes=changes["notes"].strip()
   if "enabled" in changes and changes["enabled"] is not None:t.enabled=changes["enabled"]
+  if "interval_minutes" in changes and changes["interval_minutes"] is not None:t.interval_minutes=changes["interval_minutes"]
+  if "notify_blocked" in changes and changes["notify_blocked"] is not None:t.notify_blocked=changes["notify_blocked"]
+  if "notify_tcp" in changes and changes["notify_tcp"] is not None:t.notify_tcp=changes["notify_tcp"]
   if ip_changed:
    db.query(Check).filter(Check.target_id==tid).delete(synchronize_session=False)
    t.last_check=None;t.blocked=None;t.probe_status="unknown";t.network_status="unknown"
