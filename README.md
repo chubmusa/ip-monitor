@@ -7,7 +7,7 @@
 - Добавление, редактирование и удаление IP, названия и заметки.\n- При смене IP история предыдущего адреса очищается, а для нового IP автоматически запускается проверка.
 - Плитки с состояниями «по базам», «Probe» и «TCP с сервера мониторинга».
 - Подробная карточка, JSON-ответы и история проверок.
-- Автопроверка каждые 5 минут (настраивается), ручной запуск.
+- Индивидуальный период проверки для каждого IP (1, 5, 10, 15, 30 или 60 минут), ручной запуск.\n- Настраиваемые Telegram-уведомления отдельно для баз блокировок и TCP с сервера.
 - Telegram при появлении блокировки и при восстановлении.
 - PostgreSQL, Docker Compose, healthcheck.
 - Установщик Ubuntu 24.04 с логом и итоговым отчётом по этапам.
@@ -67,7 +67,7 @@ sudo bash install.sh
 
 ## Настройки
 
-- `CHECK_INTERVAL_MINUTES=5` — интервал.
+- Интервал задаётся индивидуально для каждого IP; планировщик проверяет наступившие задания раз в минуту.
 - `TCP_CHECK_PORTS=443,80,22` — TCP-порты.
 - `REQUEST_TIMEOUT_SECONDS=20` — таймаут HTTP / Probe.
 - `TELEGRAM_NOTIFY_RECOVERY=true` — сообщение о снятии блокировки.
@@ -78,9 +78,9 @@ sudo bash install.sh
 
 - `GET /api/health`
 - `GET /api/targets`
-- `POST /api/targets` — `{"ip":"1.2.3.4","name":"Server","notes":""}`
+- `POST /api/targets` — `{"ip":"1.2.3.4","name":"Server","notes":"","interval_minutes":5,"notify_blocked":true,"notify_tcp":false}`
 - `GET /api/targets/{id}`
-- `PATCH /api/targets/{id}` — поля `ip`, `name`, `notes`, `enabled`; смена IP очищает историю старого адреса и запускает новую проверку
+- `PATCH /api/targets/{id}` — поля `ip`, `name`, `notes`, `enabled`, `interval_minutes`, `notify_blocked`, `notify_tcp`; смена IP очищает историю старого адреса и запускает новую проверку
 - `DELETE /api/targets/{id}`
 - `POST /api/targets/{id}/check`
 
