@@ -49,6 +49,7 @@ class TargetIn(BaseModel):
  notes:str=Field("",max_length=2000)
  enabled:bool=True
 class TargetPatch(BaseModel):
+ ip:Optional[str]=None
  name:Optional[str]=Field(None,max_length=120)
  notes:Optional[str]=Field(None,max_length=2000)
  enabled:Optional[bool]=None
@@ -164,12 +165,28 @@ def detail(tid:int,user=Depends(auth)):
   cs=db.scalars(select(Check).where(Check.target_id==tid).order_by(desc(Check.checked_at)).limit(100)).all()
   return {"target":pack(t,cs[0] if cs else None),"checks":[{"checked_at":x.checked_at,"duration_ms":x.duration_ms,"blocked":x.blocked,"check":json.loads(x.check_data),"probe":json.loads(x.probe_data),"network":json.loads(x.network_data),"error":x.error} for x in cs]}
 @app.patch("/api/targets/{tid}")
-def patch(tid:int,data:TargetPatch,user=Depends(auth)):
+def patch(tid:int,data:TargetPatch,background_tasks:BackgroundTasks,user=Depends(auth)):
  with Session() as db:
   t=db.get(Target,tid)
   if not t:raise HTTPException(404,"IP не найден")
-  for k,v in data.model_dump(exclude_unset=True).items():setattr(t,k,v)
-  db.commit();return {"ok":True}
+  changes=data.model_dump(exclude_unset=True)
+  ip_changed=False
+  if "ip" in changes and changes["ip"] is not None:
+   new_ip=norm_ip(changes["ip"])
+   duplicate=db.scalar(select(Target).where(Target.ip==new_ip,Target.id!=tid))
+   if duplicate:raise HTTPException(409,"Этот IP уже добавлен")
+   ip_changed=new_ip!=t.ip
+   t.ip=new_ip
+  if "name" in changes and changes["name"] is not None:t.name=changes["name"].strip()
+  if "notes" in changes and changes["notes"] is not None:t.notes=changes["notes"].strip()
+  if "enabled" in changes and changes["enabled"] is not None:t.enabled=changes["enabled"]
+  if ip_changed:
+   db.query(Check).filter(Check.target_id==tid).delete(synchronize_session=False)
+   t.last_check=None;t.blocked=None;t.probe_status="unknown";t.network_status="unknown"
+  db.commit()
+  enabled=t.enabled
+ if ip_changed and enabled:background_tasks.add_task(run_check,tid)
+ return {"ok":True,"ip_changed":ip_changed,"check_scheduled":bool(ip_changed and enabled)}
 @app.delete("/api/targets/{tid}")
 def delete(tid:int,user=Depends(auth)):
  with Session() as db:
