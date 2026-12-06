@@ -1,11 +1,12 @@
 import asyncio,ipaddress,json,logging,os,secrets,time
+from urllib.parse import quote
 from contextlib import asynccontextmanager
 from datetime import datetime,timezone
 from pathlib import Path
 from typing import Optional
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import FastAPI,Depends,HTTPException
+from fastapi import FastAPI,Depends,HTTPException,BackgroundTasks
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic,HTTPBasicCredentials
 from pydantic import BaseModel,Field
@@ -69,7 +70,7 @@ async def probe(ctx):
  if not token:return {"status":"not_configured","message":"Не задан CHEBURCHECK_API_TOKEN"}
  base=os.getenv("CHEBURCHECK_BASE_URL","https://cheburcheck.ru/api/v1").rstrip("/");events=[];result={"status":"pending","events":events};event="message"
  async with httpx.AsyncClient(timeout=httpx.Timeout(35,read=35)) as c:
-  async with c.stream("GET",base+"/probe/"+ctx,headers={"Authorization":"Bearer "+token,"Accept":"text/event-stream"}) as r:
+  async with c.stream("GET",base+"/probe/"+quote(ctx,safe=""),headers={"Authorization":"Bearer "+token,"Accept":"text/event-stream"}) as r:
    if r.status_code>=400:raise RuntimeError("Probe HTTP "+str(r.status_code)+": "+(await r.aread()).decode("utf8","replace")[:300])
    async for line in r.aiter_lines():
     if not line:event="message";continue
@@ -101,6 +102,7 @@ async def notify(msg):
   async with httpx.AsyncClient(timeout=10) as c:
    r=await c.post("https://api.telegram.org/bot"+token+"/sendMessage",json={"chat_id":chat,"text":msg});r.raise_for_status()
 async def run_check(tid):
+ log.info("Check started target_id=%s",tid)
  with Session() as db:
   t=db.get(Target,tid)
   if not t or not t.enabled:return
@@ -120,6 +122,7 @@ async def run_check(tid):
   if not t:return
   old=t.blocked;t.last_check=now();t.blocked=blocked;t.probe_status=pd.get("status","unknown");t.network_status=nd.get("status","error")
   db.add(Check(target_id=tid,checked_at=now(),duration_ms=int((time.monotonic()-started)*1000),blocked=blocked,check_data=dump(cd),probe_data=dump(pd),network_data=dump(nd),error="\n".join(errors)));db.commit()
+ log.info("Check finished target_id=%s blocked=%s probe=%s network=%s errors=%s",tid,blocked,pd.get("status"),nd.get("status"),len(errors))
  try:
   if blocked is True and old is not True:await notify("🚨 IP Monitor: обнаружена блокировка\n"+ip+" "+name)
   elif blocked is False and old is True and os.getenv("TELEGRAM_NOTIFY_RECOVERY","true").lower()=="true":await notify("✅ IP Monitor: блокировка больше не определяется\n"+ip)
@@ -128,8 +131,10 @@ async def check_all():
  with Session() as db:ids=list(db.scalars(select(Target.id).where(Target.enabled.is_(True))).all())
  sem=asyncio.Semaphore(4)
  async def one(i):
-  async with sem:await run_check(i)
- await asyncio.gather(*(one(i) for i in ids),return_exceptions=True)
+  async with sem:
+   try: await run_check(i)
+   except Exception: log.exception("Unhandled check failure target_id=%s",i)
+ await asyncio.gather(*(one(i) for i in ids))
 @asynccontextmanager
 async def lifespan(app):
  scheduler.add_job(check_all,"interval",minutes=max(1,int(os.getenv("CHECK_INTERVAL_MINUTES","5"))),id="periodic",replace_existing=True,max_instances=1);scheduler.start()
@@ -145,12 +150,12 @@ def get_targets(user=Depends(auth)):
   ts=db.scalars(select(Target).order_by(Target.id.desc())).all()
   return [pack(t,db.scalar(select(Check).where(Check.target_id==t.id).order_by(desc(Check.checked_at)).limit(1))) for t in ts]
 @app.post("/api/targets",status_code=201)
-def add(data:TargetIn,user=Depends(auth)):
+def add(data:TargetIn,background_tasks:BackgroundTasks,user=Depends(auth)):
  ip=norm_ip(data.ip)
  with Session() as db:
   if db.scalar(select(Target).where(Target.ip==ip)):raise HTTPException(409,"IP уже добавлен")
   t=Target(ip=ip,name=data.name.strip(),notes=data.notes.strip(),enabled=data.enabled);db.add(t);db.commit();db.refresh(t);tid=t.id
- asyncio.create_task(run_check(tid));return {"id":tid,"ip":ip}
+ background_tasks.add_task(run_check,tid);return {"id":tid,"ip":ip}
 @app.get("/api/targets/{tid}")
 def detail(tid:int,user=Depends(auth)):
  with Session() as db:
@@ -173,10 +178,10 @@ def delete(tid:int,user=Depends(auth)):
   db.delete(t);db.commit()
  return {"ok":True}
 @app.post("/api/targets/{tid}/check")
-def manual(tid:int,user=Depends(auth)):
+def manual(tid:int,background_tasks:BackgroundTasks,user=Depends(auth)):
  with Session() as db:
   if not db.get(Target,tid):raise HTTPException(404,"IP не найден")
- asyncio.create_task(run_check(tid));return {"ok":True}
+ background_tasks.add_task(run_check,tid);return {"ok":True}
 @app.get("/")
 def index():return FileResponse(STATIC/"index.html")
 @app.get("/assets/{name}")
