@@ -1,0 +1,186 @@
+import asyncio,ipaddress,json,logging,os,secrets,time
+from contextlib import asynccontextmanager
+from datetime import datetime,timezone
+from pathlib import Path
+from typing import Optional
+import httpx
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from fastapi import FastAPI,Depends,HTTPException
+from fastapi.responses import FileResponse
+from fastapi.security import HTTPBasic,HTTPBasicCredentials
+from pydantic import BaseModel,Field
+from sqlalchemy import create_engine,String,Integer,Boolean,DateTime,Text,ForeignKey,select,desc
+from sqlalchemy.orm import DeclarativeBase,Mapped,mapped_column,relationship,sessionmaker
+logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"));log=logging.getLogger("ipmonitor")
+STATIC=Path(__file__).parent/"static"
+engine=create_engine(os.getenv("DATABASE_URL","sqlite:///./ipmonitor.db"),pool_pre_ping=True);Session=sessionmaker(engine,expire_on_commit=False)
+security=HTTPBasic(auto_error=False);scheduler=AsyncIOScheduler(timezone="UTC")
+def now():return datetime.now(timezone.utc)
+class Base(DeclarativeBase):pass
+class Target(Base):
+ __tablename__="targets"
+ id:Mapped[int]=mapped_column(primary_key=True)
+ ip:Mapped[str]=mapped_column(String(45),unique=True,index=True)
+ name:Mapped[str]=mapped_column(String(120),default="")
+ notes:Mapped[str]=mapped_column(Text,default="")
+ enabled:Mapped[bool]=mapped_column(Boolean,default=True)
+ last_check:Mapped[Optional[datetime]]=mapped_column(DateTime(timezone=True),nullable=True)
+ blocked:Mapped[Optional[bool]]=mapped_column(Boolean,nullable=True)
+ probe_status:Mapped[str]=mapped_column(String(32),default="unknown")
+ network_status:Mapped[str]=mapped_column(String(32),default="unknown")
+ checks:Mapped[list["Check"]]=relationship(back_populates="target",cascade="all,delete-orphan")
+class Check(Base):
+ __tablename__="checks"
+ id:Mapped[int]=mapped_column(primary_key=True)
+ target_id:Mapped[int]=mapped_column(ForeignKey("targets.id",ondelete="CASCADE"),index=True)
+ checked_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+ duration_ms:Mapped[int]=mapped_column(Integer,default=0)
+ blocked:Mapped[Optional[bool]]=mapped_column(Boolean,nullable=True)
+ check_data:Mapped[str]=mapped_column(Text,default="{}")
+ probe_data:Mapped[str]=mapped_column(Text,default="{}")
+ network_data:Mapped[str]=mapped_column(Text,default="{}")
+ error:Mapped[str]=mapped_column(Text,default="")
+ target:Mapped["Target"]=relationship(back_populates="checks")
+Base.metadata.create_all(engine)
+class TargetIn(BaseModel):
+ ip:str
+ name:str=Field("",max_length=120)
+ notes:str=Field("",max_length=2000)
+ enabled:bool=True
+class TargetPatch(BaseModel):
+ name:Optional[str]=Field(None,max_length=120)
+ notes:Optional[str]=Field(None,max_length=2000)
+ enabled:Optional[bool]=None
+def auth(c:HTTPBasicCredentials|None=Depends(security)):
+ if not c or not secrets.compare_digest(c.username,os.getenv("ADMIN_USERNAME","admin")) or not secrets.compare_digest(c.password,os.getenv("ADMIN_PASSWORD","change-me")):raise HTTPException(401,"Неверный логин или пароль",headers={"WWW-Authenticate":"Basic"})
+ return c.username
+def norm_ip(s):
+ try:x=ipaddress.ip_address(s.strip())
+ except ValueError:raise HTTPException(422,"Некорректный IPv4/IPv6 адрес")
+ if x.is_unspecified or x.is_multicast:raise HTTPException(422,"Этот тип адреса не поддерживается")
+ return str(x)
+def dump(x):return json.dumps(x,ensure_ascii=False,default=str)
+async def lists(ip):
+ base=os.getenv("CHEBURCHECK_BASE_URL","https://cheburcheck.ru/api/v1").rstrip("/")
+ async with httpx.AsyncClient(timeout=20) as c:
+  r=await c.get(base+"/check",params={"target":ip});r.raise_for_status();return r.json()
+async def probe(ctx):
+ token=os.getenv("CHEBURCHECK_API_TOKEN","").strip()
+ if not token:return {"status":"not_configured","message":"Не задан CHEBURCHECK_API_TOKEN"}
+ base=os.getenv("CHEBURCHECK_BASE_URL","https://cheburcheck.ru/api/v1").rstrip("/");events=[];result={"status":"pending","events":events};event="message"
+ async with httpx.AsyncClient(timeout=httpx.Timeout(35,read=35)) as c:
+  async with c.stream("GET",base+"/probe/"+ctx,headers={"Authorization":"Bearer "+token,"Accept":"text/event-stream"}) as r:
+   if r.status_code>=400:raise RuntimeError("Probe HTTP "+str(r.status_code)+": "+(await r.aread()).decode("utf8","replace")[:300])
+   async for line in r.aiter_lines():
+    if not line:event="message";continue
+    if line.startswith("event:"):event=line[6:].strip()
+    elif line.startswith("data:"):
+     try:data=json.loads(line[5:].strip())
+     except Exception:data={"raw":line[5:].strip()}
+     events.append({"event":event,"data":data})
+     if event in ("started","done"):result.update(data)
+     if event=="done":result["status"]="done";break
+     if len(events)>=200:break
+ result["events"]=events
+ if result.get("status")!="done":result["status"]="partial" if events else "no_results"
+ return result
+async def tcp(ip):
+ ports=[int(x) for x in os.getenv("TCP_CHECK_PORTS","443,80,22").split(",") if x.strip()];rows=[]
+ for port in ports:
+  start=time.monotonic()
+  try:
+   _,w=await asyncio.wait_for(asyncio.open_connection(ip,port),5);w.close()
+   try:await w.wait_closed()
+   except Exception:pass
+   rows.append({"port":port,"reachable":True,"latency_ms":round((time.monotonic()-start)*1000)})
+  except Exception as e:rows.append({"port":port,"reachable":False,"error":type(e).__name__})
+ return {"status":"reachable" if any(x["reachable"] for x in rows) else "unreachable","ports":rows,"note":"Проверка из сети сервера IP Monitor; таймаут не доказывает блокировку."}
+async def notify(msg):
+ token=os.getenv("TELEGRAM_BOT_TOKEN","");chat=os.getenv("TELEGRAM_CHAT_ID","")
+ if token and chat:
+  async with httpx.AsyncClient(timeout=10) as c:
+   r=await c.post("https://api.telegram.org/bot"+token+"/sendMessage",json={"chat_id":chat,"text":msg});r.raise_for_status()
+async def run_check(tid):
+ with Session() as db:
+  t=db.get(Target,tid)
+  if not t or not t.enabled:return
+  ip,name=t.ip,t.name
+ blocked=None;cd={};pd={"status":"not_started"};nd={};errors=[]
+ try:
+  cd=await lists(ip);blocked=cd.get("blocked") if isinstance(cd.get("blocked"),bool) else None
+  if cd.get("id"):
+   try:pd=await probe(str(cd["id"]))
+   except Exception as e:pd={"status":"error","message":str(e)};errors.append("Probe: "+str(e))
+  else:pd={"status":"unavailable","message":"Cheburcheck не вернул id"}
+ except Exception as e:cd={"error":str(e)};errors.append("Cheburcheck: "+str(e))
+ try:nd=await tcp(ip)
+ except Exception as e:nd={"status":"error","message":str(e)};errors.append("TCP: "+str(e))
+ with Session() as db:
+  t=db.get(Target,tid)
+  if not t:return
+  old=t.blocked;t.last_check=now();t.blocked=blocked;t.probe_status=pd.get("status","unknown");t.network_status=nd.get("status","error")
+  db.add(Check(target_id=tid,checked_at=now(),blocked=blocked,check_data=dump(cd),probe_data=dump(pd),network_data=dump(nd),error="\n".join(errors)));db.commit()
+ try:
+  if blocked is True and old is not True:await notify("🚨 IP Monitor: обнаружена блокировка\n"+ip+" "+name)
+  elif blocked is False and old is True and os.getenv("TELEGRAM_NOTIFY_RECOVERY","true").lower()=="true":await notify("✅ IP Monitor: блокировка больше не определяется\n"+ip)
+ except Exception:log.exception("Telegram notify failed")
+async def check_all():
+ with Session() as db:ids=list(db.scalars(select(Target.id).where(Target.enabled.is_(True))).all())
+ sem=asyncio.Semaphore(4)
+ async def one(i):
+  async with sem:await run_check(i)
+ await asyncio.gather(*(one(i) for i in ids),return_exceptions=True)
+@asynccontextmanager
+async def lifespan(app):
+ scheduler.add_job(check_all,"interval",minutes=max(1,int(os.getenv("CHECK_INTERVAL_MINUTES","5"))),id="periodic",replace_existing=True,max_instances=1);scheduler.start()
+ if os.getenv("CHECK_ON_STARTUP","true").lower()=="true":asyncio.create_task(check_all())
+ yield;scheduler.shutdown(wait=False)
+app=FastAPI(title="IP Monitor",lifespan=lifespan)
+@app.get("/api/health")
+def health():return {"status":"ok"}
+def pack(t,last=None):return {"id":t.id,"ip":t.ip,"name":t.name,"notes":t.notes,"enabled":t.enabled,"last_check":t.last_check,"blocked":t.blocked,"probe_status":t.probe_status,"network_status":t.network_status,"duration_ms":last.duration_ms if last else None}
+@app.get("/api/targets")
+def get_targets(user=Depends(auth)):
+ with Session() as db:
+  ts=db.scalars(select(Target).order_by(Target.id.desc())).all()
+  return [pack(t,db.scalar(select(Check).where(Check.target_id==t.id).order_by(desc(Check.checked_at)).limit(1))) for t in ts]
+@app.post("/api/targets",status_code=201)
+def add(data:TargetIn,user=Depends(auth)):
+ ip=norm_ip(data.ip)
+ with Session() as db:
+  if db.scalar(select(Target).where(Target.ip==ip)):raise HTTPException(409,"IP уже добавлен")
+  t=Target(ip=ip,name=data.name.strip(),notes=data.notes.strip(),enabled=data.enabled);db.add(t);db.commit();db.refresh(t);tid=t.id
+ asyncio.create_task(run_check(tid));return {"id":tid,"ip":ip}
+@app.get("/api/targets/{tid}")
+def detail(tid:int,user=Depends(auth)):
+ with Session() as db:
+  t=db.get(Target,tid)
+  if not t:raise HTTPException(404,"IP не найден")
+  cs=db.scalars(select(Check).where(Check.target_id==tid).order_by(desc(Check.checked_at)).limit(100)).all()
+  return {"target":pack(t,cs[0] if cs else None),"checks":[{"checked_at":x.checked_at,"duration_ms":x.duration_ms,"blocked":x.blocked,"check":json.loads(x.check_data),"probe":json.loads(x.probe_data),"network":json.loads(x.network_data),"error":x.error} for x in cs]}
+@app.patch("/api/targets/{tid}")
+def patch(tid:int,data:TargetPatch,user=Depends(auth)):
+ with Session() as db:
+  t=db.get(Target,tid)
+  if not t:raise HTTPException(404,"IP не найден")
+  for k,v in data.model_dump(exclude_unset=True).items():setattr(t,k,v)
+  db.commit();return {"ok":True}
+@app.delete("/api/targets/{tid}")
+def delete(tid:int,user=Depends(auth)):
+ with Session() as db:
+  t=db.get(Target,tid)
+  if not t:raise HTTPException(404,"IP не найден")
+  db.delete(t);db.commit()
+ return {"ok":True}
+@app.post("/api/targets/{tid}/check")
+def manual(tid:int,user=Depends(auth)):
+ with Session() as db:
+  if not db.get(Target,tid):raise HTTPException(404,"IP не найден")
+ asyncio.create_task(run_check(tid));return {"ok":True}
+@app.get("/")
+def index():return FileResponse(STATIC/"index.html")
+@app.get("/assets/{name}")
+def assets(name:str):
+ p=(STATIC/name).resolve()
+ if p.parent!=STATIC.resolve() or not p.is_file():raise HTTPException(404)
+ return FileResponse(p)
