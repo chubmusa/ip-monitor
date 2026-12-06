@@ -2,3 +2,5 @@
 
 /* Make failed TCP connectivity immediately visible */
 .tcp-unreachable{display:inline-block;color:#ff7185!important;background:rgba(255,102,125,.13);border:1px solid rgba(255,102,125,.35);padding:3px 7px;border-radius:6px;font-weight:800;}
+
+.notify-options{border:1px solid var(--line);border-radius:9px;padding:10px 13px;margin:14px 0}.notify-options legend{color:#aab8ca;font-size:12px;padding:0 5px}.notify-options .checklabel{display:flex;align-items:center;gap:9px;margin:9px 0;color:var(--text)}.notify-options input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:#86a5ff}select{display:block;width:100%;margin-top:7px;padding:12px;background:#0a111c;border:1px solid #2d3a50;border-radius:8px;color:white;font:13px 'DM Sans'}
