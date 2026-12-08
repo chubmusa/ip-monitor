@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic,HTTPBasicCredentials
 from pydantic import BaseModel,Field
 from sqlalchemy import create_engine,String,Integer,Boolean,DateTime,Text,ForeignKey,select,desc,inspect,text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase,Mapped,mapped_column,relationship,sessionmaker
 logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"));log=logging.getLogger("ipmonitor")
 STATIC=Path(__file__).parent/"static"
@@ -45,11 +46,27 @@ class Check(Base):
  network_data:Mapped[str]=mapped_column(Text,default="{}")
  error:Mapped[str]=mapped_column(Text,default="")
  target:Mapped["Target"]=relationship(back_populates="checks")
-Base.metadata.create_all(engine)
-with engine.begin() as conn:
- cols={c["name"] for c in inspect(engine).get_columns("targets")}
- for col,ddl in [("interval_minutes","INTEGER NOT NULL DEFAULT 5"),("notify_blocked","BOOLEAN NOT NULL DEFAULT TRUE"),("notify_tcp","BOOLEAN NOT NULL DEFAULT FALSE")]:
-  if col not in cols:conn.execute(text(f"ALTER TABLE targets ADD COLUMN {col} {ddl}"))
+
+def initialize_database():
+ attempts=int(os.getenv("DB_CONNECT_RETRIES","30"))
+ for attempt in range(1,attempts+1):
+  try:
+   Base.metadata.create_all(engine)
+   with engine.begin() as conn:
+    cols={c["name"] for c in inspect(engine).get_columns("targets")}
+    for col,ddl in [("interval_minutes","INTEGER NOT NULL DEFAULT 5"),("notify_blocked","BOOLEAN NOT NULL DEFAULT TRUE"),("notify_tcp","BOOLEAN NOT NULL DEFAULT FALSE")]:
+     if col not in cols:conn.execute(text(f"ALTER TABLE targets ADD COLUMN {col} {ddl}"))
+   log.info("Database schema is ready")
+   return
+  except OperationalError:
+   if attempt>=attempts:
+    log.exception("Database is unavailable after %s attempts",attempts)
+    raise
+   log.warning("Database is not ready (attempt %s/%s); retrying in 2 seconds",attempt,attempts)
+   time.sleep(2)
+
+initialize_database()
+
 class TargetIn(BaseModel):
  ip:str
  name:str=Field("",max_length=120)
