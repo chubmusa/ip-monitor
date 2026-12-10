@@ -63,4 +63,4 @@ async function openProbe(id){
     `;
  }catch(e){$("probe-target").textContent="Не удалось загрузить результаты";$("probe-content").innerHTML='<div class="probe-empty">'+esc(e.message)+'</div>'}
 }
-load();setInterval(load,30000);
+const sidebar=$("sidebar-toggle"),side=document.querySelector("aside");function setSidebarHidden(hidden){side.classList.toggle("sidebar-hidden",hidden);sidebar.textContent=hidden?"Показать панель":"Скрыть панель";sidebar.setAttribute("aria-expanded",String(!hidden));localStorage.setItem("ip-monitor-sidebar-hidden",hidden?"1":"0")}const savedSidebar=localStorage.getItem("ip-monitor-sidebar-hidden")==="1";setSidebarHidden(savedSidebar);sidebar.onclick=()=>setSidebarHidden(!side.classList.contains("sidebar-hidden"));load();setInterval(load,30000);
