@@ -49,3 +49,6 @@
 .probe-open:hover{border-color:#16c765;background:#0d1710}
 .probe-open strong{display:block;color:#16c765;margin-bottom:5px}
 @media(max-width:720px){.probe-layout,.probe-overview{grid-template-columns:1fr}.probe-dialog-head h2{font-size:17px}.probe-map{gap:6px;padding:10px}.probe-node{min-width:calc(50% - 4px);max-width:none;flex:1}}
+
+/* Clear status colors and Probe counts on target cards */
+.status-muted{color:#8b9ab0}.probe-count{display:block;color:#8da2c7;font-size:10px;font-weight:500;letter-spacing:0;margin-top:5px;line-height:1.35}
