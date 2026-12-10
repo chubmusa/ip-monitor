@@ -1,0 +1,25 @@
+{
+  "manufacturer": "IP Monitor",
+  "model": "IP Presence Sensor",
+  "modelIds": [
+    "ip-monitor/(.*)/state"
+  ],
+  "catalogId": 0,
+  "services": [
+    {
+      "type": "OccupancySensor",
+      "characteristics": [
+        {
+          "type": "OccupancyDetected",
+          "link": [
+            {
+              "type": "Boolean",
+              "topicGet": "ip-monitor/(1)/state",
+              "inFunc": "value == '1'"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
