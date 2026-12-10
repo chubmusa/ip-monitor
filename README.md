@@ -48,7 +48,7 @@ cd /opt/ip-monitor
 sudo bash install.sh
 ```
 
-Установщик также работает на указанных версиях Ubuntu. Существующий `.env` не перезаписывается. После установки откройте `http://SERVER_IP:7080`; логин и пароль находятся в `/opt/ip-monitor/.env`.
+Установщик также работает на указанных версиях Ubuntu. Существующий `.env` не перезаписывается. После установки откройте `http://SERVER_IP:7080`. Авторизация в веб-панели отключена; используйте сервис только в доверенной локальной сети.
 
 Отчёт: `/var/log/ip-monitor-install-summary.txt`; подробный лог: `/var/log/ip-monitor-install.log`. Установщик не открывает порты UFW автоматически. Для публичного доступа рекомендуется HTTPS reverse proxy и ограничение доступа по IP/VPN. Не публикуйте `.env`.
 
@@ -78,10 +78,13 @@ docker compose logs -f app
 - `TCP_CHECK_PORTS=443,80,22` — TCP-порты.
 - `REQUEST_TIMEOUT_SECONDS=20` — таймаут HTTP / Probe.
 - `TELEGRAM_NOTIFY_RECOVERY=true` — сообщение о восстановлении.
+- `CHEBURCHECK_PROBE_MIN_INTERVAL_SECONDS=15` — минимальная пауза между стартами Probe-запросов.
+- `CHEBURCHECK_PROBE_RETRIES=3` — число повторов при HTTP 429.
+- `CHEBURCHECK_PROBE_RETRY_DELAY_SECONDS=30` — начальная задержка повторов; учитывается заголовок `Retry-After`, применяется экспоненциальная задержка (максимум 5 минут).
 
 ## API приложения
 
-Все endpoints кроме `GET /api/health` требуют HTTP Basic Auth.
+API не использует логин и пароль. Не публикуйте порт приложения в интернет; ограничьте доступ локальной сетью средствами firewall/маршрутизатора.
 
 - `GET /api/health`
 - `GET /api/targets`
