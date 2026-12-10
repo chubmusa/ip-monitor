@@ -182,7 +182,16 @@ async def lifespan(app):
 app=FastAPI(title="IP Monitor",lifespan=lifespan)
 @app.get("/api/health")
 def health():return {"status":"ok"}
-def pack(t,last=None):return {"id":t.id,"ip":t.ip,"name":t.name,"notes":t.notes,"enabled":t.enabled,"interval_minutes":t.interval_minutes,"notify_blocked":t.notify_blocked,"notify_tcp":t.notify_tcp,"last_check":t.last_check,"blocked":t.blocked,"probe_status":t.probe_status,"network_status":t.network_status,"duration_ms":last.duration_ms if last else None}
+def pack(t,last=None):
+ probe={}
+ if last:
+  try:probe=json.loads(last.probe_data or "{}")
+  except (TypeError,ValueError):probe={}
+ events=probe.get("events") if isinstance(probe.get("events"),list) else []
+ answered=probe.get("response_count")
+ if answered is None:answered=sum(1 for event in events if isinstance(event,dict) and event.get("event")=="result")
+ expected=probe.get("online_probes")
+ return {"id":t.id,"ip":t.ip,"name":t.name,"notes":t.notes,"enabled":t.enabled,"interval_minutes":t.interval_minutes,"notify_blocked":t.notify_blocked,"notify_tcp":t.notify_tcp,"last_check":t.last_check,"blocked":t.blocked,"probe_status":t.probe_status,"probe_expected":expected,"probe_answered":answered,"network_status":t.network_status,"duration_ms":last.duration_ms if last else None}
 @app.get("/api/targets")
 def get_targets(user=Depends(auth)):
  with Session() as db:
