@@ -10,6 +10,7 @@
 - Подробная карточка, JSON-ответы и история проверок.
 - Индивидуальный период проверки для каждого IP (1, 5, 10, 15, 30 или 60 минут), ручной запуск.
 - Настраиваемые Telegram-уведомления отдельно для баз блокировок и TCP с сервера.
+- MQTT-публикация отдельного датчика присутствия Sprut.hub для каждого IP (TCP доступен = присутствие, TCP недоступен = отсутствие), retained-состояния и Last Will.
 - PostgreSQL, Docker Compose, healthcheck.
 - Установщик для Debian 12, Ubuntu 24.04 и Ubuntu 26.04 на архитектурах amd64 и arm64 (включая Raspberry Pi 4).
 
@@ -64,6 +65,21 @@ docker compose logs -f app
 ```
 
 Для Probe задайте `CHEBURCHECK_API_TOKEN`; для Telegram — `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`. Откройте `http://SERVER_IP:7080`.
+
+## Sprut.hub через MQTT
+
+IP Monitor может публиковать для каждого контролируемого IP отдельный MQTT-датчик присутствия. В MQTT отправляется retained-сообщение: `1` — TCP доступен, `0` — TCP недоступен. Используется TCP-статус IP Monitor, а не результат Probe или базы блокировок.
+
+1. В Sprut.hub включите встроенный MQTT-брокер (порт по умолчанию `44444`).
+2. Создайте и запустите MQTT-контроллер, подключенный к брокеру Sprut.hub. Для локального брокера в контроллере Sprut.hub обычно указывают `localhost:44444`.
+3. Укажите в `.env` адрес брокера, доступный **из Docker-контейнера IP Monitor**. Если оба сервиса находятся на одном Raspberry Pi, укажите LAN-IP самого Raspberry Pi, а не `localhost` (внутри контейнера localhost указывает на контейнер).
+4. Установите `MQTT_ENABLED=true`, `MQTT_HOST=IP_RASPBERRY_PI`, при необходимости `MQTT_USERNAME` и `MQTT_PASSWORD`. Порт по умолчанию — `44444`.
+5. Импортируйте в Sprut.hub MQTT-шаблон из `spruthub/ip-monitor-presence.json` и перезапустите MQTT-контроллер. Шаблон использует сервис `MotionSensor` / характеристику `MotionDetected`.
+6. Пересоберите приложение: `docker compose up -d --build --force-recreate app`.
+
+Топик датчика: `ip-monitor/<IP>/state`; сообщения публикуются с QoS 1 и retain. При подключении IP Monitor повторно публикует сохранённые TCP-состояния. При удалении IP или изменении адреса старый retained-топик очищается. На брокере также публикуется `ip-monitor/availability` со статусом `online/offline` (Last Will).
+
+Пример конфигурации находится в `.env.example`. Если Sprut.hub и IP Monitor работают на разных устройствах, в `MQTT_HOST` укажите IP-адрес Raspberry Pi со Sprut.hub.
 
 ## Telegram
 
