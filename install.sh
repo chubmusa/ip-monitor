@@ -117,10 +117,8 @@ if [[ ! -f .env ]]; then
   cp .env.example .env
   DB_PASSWORD="$(openssl rand -hex 24)"
   APP_SECRET="$(openssl rand -hex 48)"
-  ADMIN_PASSWORD="$(openssl rand -hex 18)"
   sed -i "s/CHANGE_ME_DB_PASSWORD/$DB_PASSWORD/g" .env
   sed -i "s/CHANGE_ME_LONG_RANDOM_SECRET/$APP_SECRET/g" .env
-  sed -i "s/CHANGE_ME_ADMIN_PASSWORD/$ADMIN_PASSWORD/g" .env
   chmod 600 .env
   record ".env" "Создан; секреты сгенерированы автоматически"
 else
@@ -167,7 +165,6 @@ echo "===== ИТОГ УСТАНОВКИ ====="
 printf '%s\n' "${RESULTS[@]}"
 echo
 echo "Панель: http://SERVER_IP:$HTTP_PORT"
-echo "Логин и пароль: $APP_DIR/.env"
 echo "Лог установки: $LOG"
 echo "Итоговый отчёт: $SUMMARY"
 echo
