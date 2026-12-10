@@ -4,3 +4,48 @@
 .tcp-unreachable{display:inline-block;color:#ff7185!important;background:rgba(255,102,125,.13);border:1px solid rgba(255,102,125,.35);padding:3px 7px;border-radius:6px;font-weight:800;}
 
 .notify-options{border:1px solid var(--line);border-radius:9px;padding:10px 13px;margin:14px 0}.notify-options legend{color:#aab8ca;font-size:12px;padding:0 5px}.notify-options .checklabel{display:flex;align-items:center;gap:9px;margin:9px 0;color:var(--text)}.notify-options input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:#86a5ff}select{display:block;width:100%;margin-top:7px;padding:12px;background:#0a111c;border:1px solid #2d3a50;border-radius:8px;color:white;font:13px 'DM Sans'}
+
+/* Interactive Cheburcheck Probe report */
+#probedlg{width:min(1120px,calc(100% - 24px));background:#090b0a;border-color:#242624;padding:24px;color:#f2f2f2}
+#probedlg::backdrop{background:#000d;backdrop-filter:blur(5px)}
+.probe-dialog-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:22px}
+.probe-dialog-head h2{margin:7px 0;color:#f4f4f4}
+.probe-dialog-head p{color:#999;margin-top:6px}
+.probe-overview{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:24px}
+.probe-banner,.probe-ip,.probe-panel,.probe-summary{background:#0d0f0e;border:1px solid #252927;border-radius:12px;padding:18px}
+.probe-banner{border-color:#145c36;background:#07110b}
+.probe-banner strong{display:block;color:#16c765;font:800 23px Manrope;margin-bottom:5px}
+.probe-banner span,.probe-ip span{color:#999;font-size:12px}
+.probe-ip strong{display:block;font:600 22px Manrope;margin-top:9px}
+.probe-section-title{display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid #252927;padding-bottom:12px;margin:22px 0 14px;font:800 14px Manrope}
+.probe-live{color:#aaa;font:12px 'DM Sans';font-weight:500}
+.probe-live:before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:#12c765;margin-right:8px}
+.probe-layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(230px,1fr);gap:18px}
+.probe-map{display:flex;flex-wrap:wrap;align-content:flex-start;gap:7px;min-height:180px;background:#090b0a;border:1px solid #252927;border-radius:10px;padding:16px}
+.probe-node{min-width:72px;max-width:180px;padding:10px 11px;border:1px solid #444;border-radius:5px;background:#242625;color:#ddd;text-align:center}
+.probe-node b{display:block;font-size:11px;overflow-wrap:anywhere}
+.probe-node small{display:block;color:inherit;font-size:9px;letter-spacing:0;margin-top:5px;opacity:.8}
+.probe-node.good{background:#13bf5c;border-color:#20d56d;color:#04190b}
+.probe-node.uncertain{background:#4b4025;border-color:#8b753e;color:#ffe1a0}
+.probe-node.alert{background:#48272b;border-color:#82434a;color:#ffc2c8}
+.probe-node.noresponse{background:#252525;border-color:#444;color:#aaa}
+.probe-legend{display:flex;flex-wrap:wrap;gap:16px;color:#aaa;font-size:11px;margin-top:12px}
+.probe-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+.probe-summary{align-self:start}
+.probe-summary h3{margin:0 0 8px;font:700 17px Manrope}
+.probe-summary>p{font-size:12px;line-height:1.5;margin-bottom:16px}
+.probe-stat{padding:12px 0;border-top:1px solid #282a28}
+.probe-stat div{display:flex;justify-content:space-between;gap:10px;font-size:13px;margin-bottom:8px}
+.probe-stat b{font-variant-numeric:tabular-nums}
+.probe-bar{height:7px;border-radius:9px;background:#292b29;overflow:hidden}
+.probe-bar i{display:block;height:100%;border-radius:9px;background:#13c765}
+.probe-stat.uncertain .probe-bar i{background:#8c8c8c}
+.probe-stat.alert .probe-bar i{background:#e5a63c}
+.probe-details{margin-top:18px;border:1px solid #282a28;border-radius:9px;overflow:hidden}
+.probe-details summary{cursor:pointer;padding:13px 15px;color:#ddd;font-weight:700}
+.probe-details pre{margin:0;border-top:1px solid #282a28;background:#070908;color:#aaa;padding:14px;max-height:300px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}
+.probe-empty{padding:20px;border:1px dashed #444;border-radius:9px;color:#aaa;line-height:1.6}
+.probe-open{display:block;width:100%;text-align:left;background:#101411;color:#e8e8e8;border:1px solid #2a342d;padding:13px;border-radius:9px;cursor:pointer}
+.probe-open:hover{border-color:#16c765;background:#0d1710}
+.probe-open strong{display:block;color:#16c765;margin-bottom:5px}
+@media(max-width:720px){.probe-layout,.probe-overview{grid-template-columns:1fr}.probe-dialog-head h2{font-size:17px}.probe-map{gap:6px;padding:10px}.probe-node{min-width:calc(50% - 4px);max-width:none;flex:1}}
