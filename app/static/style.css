@@ -74,3 +74,13 @@
 /* Emphasize Probe response counts on dashboard cards */
 .metrics .probe-count-card{display:block;color:#d4deed;font-size:11px;font-weight:800;letter-spacing:0;margin-top:7px;line-height:1.4}
 .metrics>div>b>strong{font-weight:800}
+
+/* Collapsible navigation branding and monitoring label */
+.sidebar-toggle{display:block;width:100%;margin-top:14px;padding:9px 10px;background:#202d40;color:#cbd7e8;border:1px solid #34445c;font-size:11px}
+aside.sidebar-hidden{width:62px;padding:20px 10px}
+aside.sidebar-hidden>b,aside.sidebar-hidden>small,aside.sidebar-hidden>p{display:none}
+aside.sidebar-hidden .sidebar-toggle{font-size:0;padding:9px 4px;margin-top:0}
+aside.sidebar-hidden .sidebar-toggle:after{content:'Показать';font-size:10px}
+main{transition:margin-left .2s}
+body:has(aside.sidebar-hidden) main{margin-left:62px}
+@media(max-width:850px){aside .sidebar-toggle{font-size:0;padding:8px 2px}aside .sidebar-toggle:after{content:'Скрыть';font-size:9px}aside.sidebar-hidden .sidebar-toggle:after{content:'Показать';font-size:9px}}
