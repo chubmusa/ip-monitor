@@ -22,6 +22,7 @@ _probe_lock=asyncio.Lock()
 _probe_last_request=0.0
 
 _mqtt_client=None
+_mqtt_pending_clears=set()
 
 def mqtt_topic(ip):
  prefix=os.getenv("MQTT_TOPIC_PREFIX","ip-monitor").strip("/") or "ip-monitor"
@@ -29,7 +30,7 @@ def mqtt_topic(ip):
 
 def mqtt_publish(ip,status):
  client=_mqtt_client
- if client is None or not client.is_connected():return
+ if status not in ("reachable","unreachable") or client is None or not client.is_connected():return
  try:
   info=client.publish(mqtt_topic(ip),payload="1" if status=="reachable" else "0",qos=1,retain=True)
   if info.rc!=mqtt.MQTT_ERR_SUCCESS:log.warning("MQTT publish failed for %s: rc=%s",ip,info.rc)
@@ -37,9 +38,15 @@ def mqtt_publish(ip,status):
 
 def mqtt_clear(ip):
  client=_mqtt_client
- if client is None or not client.is_connected():return
- try:client.publish(mqtt_topic(ip),payload=None,qos=1,retain=True)
- except Exception:log.exception("MQTT retained state cleanup failed for %s",ip)
+ if client is None:return
+ topic=mqtt_topic(ip)
+ if not client.is_connected():
+  _mqtt_pending_clears.add(topic)
+  return
+ try:client.publish(topic,payload=None,qos=1,retain=True)
+ except Exception:
+  _mqtt_pending_clears.add(topic)
+  log.exception("MQTT retained state cleanup failed for %s",ip)
 
 def mqtt_sync():
  if _mqtt_client is None or not _mqtt_client.is_connected():return
@@ -70,6 +77,9 @@ def mqtt_start():
    if not reason_code.is_failure:
     log.info("MQTT connected to %s:%s",host,os.getenv("MQTT_PORT","44444"))
     c.publish(prefix+"/availability","online",qos=1,retain=True)
+    for topic in tuple(_mqtt_pending_clears):
+     c.publish(topic,payload=None,qos=1,retain=True)
+     _mqtt_pending_clears.discard(topic)
     mqtt_sync()
    else:log.error("MQTT connection rejected: %s",reason_code)
   client.on_connect=on_connect
@@ -85,7 +95,7 @@ def mqtt_start():
 def mqtt_stop():
  global _mqtt_client
  if _mqtt_client is not None:
-  try:_mqtt_client.loop_stop();_mqtt_client.disconnect()
+  try:_mqtt_client.disconnect();_mqtt_client.loop_stop()
   except Exception:log.exception("MQTT shutdown failed")
   _mqtt_client=None
 def now():return datetime.now(timezone.utc)
