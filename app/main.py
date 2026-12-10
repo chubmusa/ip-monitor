@@ -6,6 +6,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from typing import Optional
 import httpx
+import paho.mqtt.client as mqtt
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI,HTTPException,BackgroundTasks
 from fastapi.responses import FileResponse
@@ -19,6 +20,74 @@ engine=create_engine(os.getenv("DATABASE_URL","sqlite:///./ipmonitor.db"),pool_p
 scheduler=AsyncIOScheduler(timezone="UTC")
 _probe_lock=asyncio.Lock()
 _probe_last_request=0.0
+
+_mqtt_client=None
+
+def mqtt_topic(ip):
+ prefix=os.getenv("MQTT_TOPIC_PREFIX","ip-monitor").strip("/") or "ip-monitor"
+ return f"{prefix}/{ip}/state"
+
+def mqtt_publish(ip,status):
+ client=_mqtt_client
+ if client is None or not client.is_connected():return
+ try:
+  info=client.publish(mqtt_topic(ip),payload="1" if status=="reachable" else "0",qos=1,retain=True)
+  if info.rc!=mqtt.MQTT_ERR_SUCCESS:log.warning("MQTT publish failed for %s: rc=%s",ip,info.rc)
+ except Exception:log.exception("MQTT publish failed for %s",ip)
+
+def mqtt_clear(ip):
+ client=_mqtt_client
+ if client is None or not client.is_connected():return
+ try:client.publish(mqtt_topic(ip),payload=None,qos=1,retain=True)
+ except Exception:log.exception("MQTT retained state cleanup failed for %s",ip)
+
+def mqtt_sync():
+ if _mqtt_client is None or not _mqtt_client.is_connected():return
+ try:
+  with Session() as db:
+   rows=db.scalars(select(Target)).all()
+   for target in rows:
+    if target.network_status in ("reachable","unreachable"):
+     mqtt_publish(target.ip,target.network_status)
+ except Exception:log.exception("MQTT state synchronization failed")
+
+def mqtt_start():
+ global _mqtt_client
+ if os.getenv("MQTT_ENABLED","false").lower()!="true":
+  log.info("MQTT integration is disabled")
+  return
+ host=os.getenv("MQTT_HOST","").strip()
+ if not host:
+  log.warning("MQTT_ENABLED=true but MQTT_HOST is empty; MQTT integration is disabled")
+  return
+ try:
+  client=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id=os.getenv("MQTT_CLIENT_ID","ip-monitor"))
+  username=os.getenv("MQTT_USERNAME","");password=os.getenv("MQTT_PASSWORD","")
+  if username:client.username_pw_set(username,password or None)
+  prefix=os.getenv("MQTT_TOPIC_PREFIX","ip-monitor").strip("/") or "ip-monitor"
+  client.will_set(prefix+"/availability","offline",qos=1,retain=True)
+  def on_connect(c,userdata,flags,reason_code,properties):
+   if not reason_code.is_failure:
+    log.info("MQTT connected to %s:%s",host,os.getenv("MQTT_PORT","44444"))
+    c.publish(prefix+"/availability","online",qos=1,retain=True)
+    mqtt_sync()
+   else:log.error("MQTT connection rejected: %s",reason_code)
+  client.on_connect=on_connect
+  client.on_disconnect=lambda c,userdata,disconnect_flags,reason_code,properties:log.warning("MQTT disconnected: %s",reason_code)
+  _mqtt_client=client
+  client.connect_async(host,int(os.getenv("MQTT_PORT","44444")),keepalive=30)
+  client.loop_start()
+  log.info("MQTT connection scheduled: %s:%s",host,os.getenv("MQTT_PORT","44444"))
+ except Exception:
+  _mqtt_client=None
+  log.exception("Unable to start MQTT integration")
+
+def mqtt_stop():
+ global _mqtt_client
+ if _mqtt_client is not None:
+  try:_mqtt_client.loop_stop();_mqtt_client.disconnect()
+  except Exception:log.exception("MQTT shutdown failed")
+  _mqtt_client=None
 def now():return datetime.now(timezone.utc)
 class Base(DeclarativeBase):pass
 class Target(Base):
@@ -183,6 +252,7 @@ async def run_check(tid):
   if not t:return
   old=t.blocked;old_net=t.network_status;t.last_check=now();t.blocked=blocked;t.probe_status=pd.get("status","unknown");t.network_status=nd.get("status","error")
   db.add(Check(target_id=tid,checked_at=now(),duration_ms=int((time.monotonic()-started)*1000),blocked=blocked,check_data=dump(cd),probe_data=dump(pd),network_data=dump(nd),error="\n".join(errors)));db.commit()
+ mqtt_publish(ip,nd.get("status","unknown"))
  log.info("Check finished target_id=%s blocked=%s probe=%s network=%s errors=%s",tid,blocked,pd.get("status"),nd.get("status"),len(errors))
  try:
   recovery=os.getenv("TELEGRAM_NOTIFY_RECOVERY","true").lower()=="true"
@@ -206,8 +276,9 @@ async def check_all():
 @asynccontextmanager
 async def lifespan(app):
  scheduler.add_job(check_all,"interval",minutes=1,id="periodic",replace_existing=True,max_instances=1);scheduler.start()
+ mqtt_start()
  if os.getenv("CHECK_ON_STARTUP","true").lower()=="true":asyncio.create_task(check_all())
- yield;scheduler.shutdown(wait=False)
+ yield;scheduler.shutdown(wait=False);mqtt_stop()
 app=FastAPI(title="IP Monitor",lifespan=lifespan)
 @app.get("/api/health")
 def health():return {"status":"ok"}
@@ -246,6 +317,7 @@ def patch(tid:int,data:TargetPatch,background_tasks:BackgroundTasks):
   t=db.get(Target,tid)
   if not t:raise HTTPException(404,"IP не найден")
   changes=data.model_dump(exclude_unset=True)
+  old_ip=t.ip
   ip_changed=False
   if "ip" in changes and changes["ip"] is not None:
    new_ip=norm_ip(changes["ip"])
@@ -264,14 +336,18 @@ def patch(tid:int,data:TargetPatch,background_tasks:BackgroundTasks):
    t.last_check=None;t.blocked=None;t.probe_status="unknown";t.network_status="unknown"
   db.commit()
   enabled=t.enabled
- if ip_changed and enabled:background_tasks.add_task(run_check,tid)
+ if ip_changed:
+  mqtt_clear(old_ip)
+  if enabled:background_tasks.add_task(run_check,tid)
  return {"ok":True,"ip_changed":ip_changed,"check_scheduled":bool(ip_changed and enabled)}
 @app.delete("/api/targets/{tid}")
 def delete(tid:int):
  with Session() as db:
   t=db.get(Target,tid)
   if not t:raise HTTPException(404,"IP не найден")
+  old_ip=t.ip
   db.delete(t);db.commit()
+ mqtt_clear(old_ip)
  return {"ok":True}
 @app.post("/api/targets/{tid}/check")
 def manual(tid:int,background_tasks:BackgroundTasks):
