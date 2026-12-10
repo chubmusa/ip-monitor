@@ -15,8 +15,9 @@ $("editform").onsubmit=async e=>{e.preventDefault();const id=$("editdlg").datase
 $("closeprobe").onclick=()=>$("probedlg").close();
 function verdictClass(v){
  const a=Array.isArray(v)?v:[];
- if(a.includes("ok")||a.includes("whitelist"))return "good";
  if(a.includes("uncertain"))return "uncertain";
+ if(a.some(x=>["cdn_block","sni_block","dns_spoofing","tspu_block"].includes(x)))return "alert";
+ if(a.includes("ok")||a.includes("whitelist"))return "good";
  return "alert";
 }
 function verdictText(v){
