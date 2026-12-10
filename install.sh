@@ -130,7 +130,7 @@ fi
 
 # Read HTTP_PORT without sourcing the .env file as shell code.
 HTTP_PORT="$(sed -n 's/^HTTP_PORT=//p' .env | tail -n 1 | tr -d '\r\"' | xargs)"
-HTTP_PORT="${HTTP_PORT:-8080}"
+HTTP_PORT="${HTTP_PORT:-7080}"
 if [[ ! "$HTTP_PORT" =~ ^[0-9]{1,5}$ ]] || (( HTTP_PORT < 1 || HTTP_PORT > 65535 )); then
   echo "Некорректное значение HTTP_PORT в .env: $HTTP_PORT"
   exit 1
