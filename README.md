@@ -13,6 +13,12 @@
 - PostgreSQL, Docker Compose, healthcheck.
 - Установщик для Debian 12, Ubuntu 24.04 и Ubuntu 26.04 на архитектурах amd64 и arm64 (включая Raspberry Pi 4).
 
+## Порты
+
+- Веб-интерфейс на хосте: **7080** (настраивается через `HTTP_PORT` в `.env`).
+- Порт приложения внутри контейнера: **7000**.
+- Пример проброса: `7080:7000`.
+
 ## Важные различия статусов
 
 1. **Базы Cheburcheck** — `GET /api/v1/check?target=IP`, поле `blocked`.
@@ -42,7 +48,7 @@ cd /opt/ip-monitor
 sudo bash install.sh
 ```
 
-Установщик также работает на указанных версиях Ubuntu. Существующий `.env` не перезаписывается. После установки откройте `http://SERVER_IP:8080`; логин и пароль находятся в `/opt/ip-monitor/.env`.
+Установщик также работает на указанных версиях Ubuntu. Существующий `.env` не перезаписывается. После установки откройте `http://SERVER_IP:7080`; логин и пароль находятся в `/opt/ip-monitor/.env`.
 
 Отчёт: `/var/log/ip-monitor-install-summary.txt`; подробный лог: `/var/log/ip-monitor-install.log`. Установщик не открывает порты UFW автоматически. Для публичного доступа рекомендуется HTTPS reverse proxy и ограничение доступа по IP/VPN. Не публикуйте `.env`.
 
@@ -57,7 +63,7 @@ docker compose ps
 docker compose logs -f app
 ```
 
-Для Probe задайте `CHEBURCHECK_API_TOKEN`; для Telegram — `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`. Откройте `http://SERVER_IP:8080`.
+Для Probe задайте `CHEBURCHECK_API_TOKEN`; для Telegram — `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`. Откройте `http://SERVER_IP:7080`.
 
 ## Telegram
 
@@ -93,7 +99,7 @@ git pull --ff-only
 docker compose up -d --build
 docker compose ps
 docker compose logs --tail=200 app
-curl -fsS http://127.0.0.1:8080/api/health
+curl -fsS http://127.0.0.1:7080/api/health
 ```
 
 ## Резервное копирование
