@@ -69,3 +69,8 @@
 .metrics .tcp-available{color:#55e3a9;background:rgba(38,190,126,.18);border:1px solid rgba(85,227,169,.48)}
 .metrics .tcp-unavailable{color:#ff7185;background:rgba(255,83,111,.18);border:1px solid rgba(255,113,133,.5)}
 .metrics .tcp-unknown{color:#a7b3c5;background:rgba(139,154,176,.12);border:1px solid rgba(139,154,176,.25)}
+
+
+/* Emphasize Probe response counts on dashboard cards */
+.metrics .probe-count-card{display:block;color:#d4deed;font-size:11px;font-weight:800;letter-spacing:0;margin-top:7px;line-height:1.4}
+.metrics>div>b>strong{font-weight:800}
