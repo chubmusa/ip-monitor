@@ -76,10 +76,11 @@ IP Monitor может публиковать для каждого контро�
 4. Установите `MQTT_ENABLED=true`, `MQTT_HOST=IP_RASPBERRY_PI`, при необходимости `MQTT_USERNAME` и `MQTT_PASSWORD`. Порт по умолчанию — `44444`.
 5. Импортируйте в Sprut.hub MQTT-шаблон из `spruthub/ip-monitor-presence.json` и перезапустите MQTT-контроллер. Шаблон использует сервис `MotionSensor` / характеристику `MotionDetected`.
 6. Пересоберите приложение: `docker compose up -d --build --force-recreate app`.
+7. После публикации retained-топиков перезапустите MQTT-контроллер Sprut.hub, чтобы он обнаружил новые устройства. При добавлении новых IP повторите перезапуск контроллера, если новые датчики не появились автоматически.
 
 Топик датчика: `ip-monitor/<IP>/state`; сообщения публикуются с QoS 1 и retain. При подключении IP Monitor повторно публикует сохранённые TCP-состояния. При удалении IP или изменении адреса старый retained-топик очищается. На брокере также публикуется `ip-monitor/availability` со статусом `online/offline` (Last Will).
 
-Пример конфигурации находится в `.env.example`. Если Sprut.hub и IP Monitor работают на разных устройствах, в `MQTT_HOST` укажите IP-адрес Raspberry Pi со Sprut.hub.
+Пример конфигурации находится в `.env.example`. Если Sprut.hub и IP Monitor работают на разных устройствах, в `MQTT_HOST` укажите IP-адрес Raspberry Pi со Sprut.hub. Если меняете `MQTT_TOPIC_PREFIX`, измените такой же префикс в `modelId` и `topicGet` файла шаблона.
 
 ## Telegram
 
