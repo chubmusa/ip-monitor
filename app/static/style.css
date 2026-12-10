@@ -61,3 +61,11 @@
 .history-scroll .row>*:last-child{display:block}
 .history-empty{padding:14px}
 @media(max-width:560px){.detail-actions{justify-content:stretch}.detail-actions button{flex:1 1 42%}.history-scroll .row{grid-template-columns:1.2fr .8fr .8fr}.history-scroll .row>*:last-child{display:block}}
+
+
+/* High-contrast TCP status badges on the main IP cards */
+.metrics .tcp-badge{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:7px;font-size:12px;font-weight:800;line-height:1.2;letter-spacing:.1px}
+.metrics .tcp-badge:before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
+.metrics .tcp-available{color:#55e3a9;background:rgba(38,190,126,.18);border:1px solid rgba(85,227,169,.48)}
+.metrics .tcp-unavailable{color:#ff7185;background:rgba(255,83,111,.18);border:1px solid rgba(255,113,133,.5)}
+.metrics .tcp-unknown{color:#a7b3c5;background:rgba(139,154,176,.12);border:1px solid rgba(139,154,176,.25)}
