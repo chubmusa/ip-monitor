@@ -1,14 +1,14 @@
-import asyncio,ipaddress,json,logging,os,secrets,time
+import asyncio,ipaddress,json,logging,os,time
 from urllib.parse import quote
+from email.utils import parsedate_to_datetime
 from contextlib import asynccontextmanager
 from datetime import datetime,timezone
 from pathlib import Path
 from typing import Optional
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import FastAPI,Depends,HTTPException,BackgroundTasks
+from fastapi import FastAPI,HTTPException,BackgroundTasks
 from fastapi.responses import FileResponse
-from fastapi.security import HTTPBasic,HTTPBasicCredentials
 from pydantic import BaseModel,Field
 from sqlalchemy import create_engine,String,Integer,Boolean,DateTime,Text,ForeignKey,select,desc,inspect,text
 from sqlalchemy.exc import OperationalError
@@ -16,7 +16,9 @@ from sqlalchemy.orm import DeclarativeBase,Mapped,mapped_column,relationship,ses
 logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"));log=logging.getLogger("ipmonitor")
 STATIC=Path(__file__).parent/"static"
 engine=create_engine(os.getenv("DATABASE_URL","sqlite:///./ipmonitor.db"),pool_pre_ping=True);Session=sessionmaker(engine,expire_on_commit=False)
-security=HTTPBasic(auto_error=False);scheduler=AsyncIOScheduler(timezone="UTC")
+scheduler=AsyncIOScheduler(timezone="UTC")
+_probe_lock=asyncio.Lock()
+_probe_last_request=0.0
 def now():return datetime.now(timezone.utc)
 class Base(DeclarativeBase):pass
 class Target(Base):
@@ -83,9 +85,6 @@ class TargetPatch(BaseModel):
  interval_minutes:Optional[int]=Field(None,ge=1,le=1440)
  notify_blocked:Optional[bool]=None
  notify_tcp:Optional[bool]=None
-def auth(c:HTTPBasicCredentials|None=Depends(security)):
- if not c or not secrets.compare_digest(c.username,os.getenv("ADMIN_USERNAME","admin")) or not secrets.compare_digest(c.password,os.getenv("ADMIN_PASSWORD","change-me")):raise HTTPException(401,"Неверный логин или пароль",headers={"WWW-Authenticate":"Basic"})
- return c.username
 def norm_ip(s):
  try:x=ipaddress.ip_address(s.strip())
  except ValueError:raise HTTPException(422,"Некорректный IPv4/IPv6 адрес")
@@ -99,20 +98,50 @@ async def lists(ip):
 async def probe(ctx):
  token=os.getenv("CHEBURCHECK_API_TOKEN","").strip()
  if not token:return {"status":"not_configured","message":"Не задан CHEBURCHECK_API_TOKEN"}
- base=os.getenv("CHEBURCHECK_BASE_URL","https://cheburcheck.ru/api/v1").rstrip("/");events=[];result={"status":"pending","events":events};event="message"
- async with httpx.AsyncClient(timeout=httpx.Timeout(35,read=35)) as c:
-  async with c.stream("GET",base+"/probe/"+quote(ctx,safe=""),headers={"Authorization":"Bearer "+token,"Accept":"text/event-stream"}) as r:
-   if r.status_code>=400:raise RuntimeError("Probe HTTP "+str(r.status_code)+": "+(await r.aread()).decode("utf8","replace")[:300])
-   async for line in r.aiter_lines():
-    if not line:event="message";continue
-    if line.startswith("event:"):event=line[6:].strip()
-    elif line.startswith("data:"):
-     try:data=json.loads(line[5:].strip())
-     except Exception:data={"raw":line[5:].strip()}
-     events.append({"event":event,"data":data})
-     if event in ("started","done"):result.update(data)
-     if event=="done":result["status"]="done";break
-     if len(events)>=200:break
+ base=os.getenv("CHEBURCHECK_BASE_URL","https://cheburcheck.ru/api/v1").rstrip("/")
+ min_interval=max(0,float(os.getenv("CHEBURCHECK_PROBE_MIN_INTERVAL_SECONDS","15")))
+ retries=max(0,int(os.getenv("CHEBURCHECK_PROBE_RETRIES","3")))
+ retry_base=max(1,float(os.getenv("CHEBURCHECK_PROBE_RETRY_DELAY_SECONDS","30")))
+ events=[];result={"status":"pending","events":events};event="message"
+ global _probe_last_request
+ # Один общий lock и интервал на весь процесс: параллельные проверки IP не создают шквал Probe-запросов.
+ async with _probe_lock:
+  for attempt in range(retries+1):
+   wait=min_interval-(time.monotonic()-_probe_last_request)
+   if _probe_last_request and wait>0:await asyncio.sleep(wait)
+   try:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(65,read=65)) as c:
+     async with c.stream("GET",base+"/probe/"+quote(ctx,safe=""),headers={"Authorization":"Bearer "+token,"Accept":"text/event-stream"}) as r:
+      _probe_last_request=time.monotonic()
+      if r.status_code==429:
+       body=(await r.aread()).decode("utf8","replace")[:300]
+       retry_after=r.headers.get("Retry-After","").strip()
+       delay=0.0
+       if retry_after:
+        try:delay=max(0,float(retry_after))
+        except ValueError:
+         try:delay=max(0,(parsedate_to_datetime(retry_after)-datetime.now(timezone.utc)).total_seconds())
+         except Exception:delay=0.0
+       delay=min(300,max(delay,retry_base*(2**attempt)))
+       if attempt>=retries:
+        raise RuntimeError("Probe HTTP 429: превышен лимит запросов после повторных попыток. "+body)
+       log.warning("Cheburcheck Probe rate limited (429); retry %s/%s in %.1f seconds",attempt+1,retries,delay)
+       await asyncio.sleep(delay)
+       continue
+      if r.status_code>=400:raise RuntimeError("Probe HTTP "+str(r.status_code)+": "+(await r.aread()).decode("utf8","replace")[:300])
+      async for line in r.aiter_lines():
+       if not line:event="message";continue
+       if line.startswith("event:"):event=line[6:].strip()
+       elif line.startswith("data:"):
+        try:data=json.loads(line[5:].strip())
+        except Exception:data={"raw":line[5:].strip()}
+        events.append({"event":event,"data":data})
+        if event in ("started","done"):result.update(data)
+        if event=="done":result["status"]="done";break
+        if len(events)>=200:break
+      break
+   except httpx.HTTPStatusError:
+    raise
  result["events"]=events
  if result.get("status")!="done":result["status"]="partial" if events else "no_results"
  return result
@@ -193,26 +222,26 @@ def pack(t,last=None):
  expected=probe.get("online_probes")
  return {"id":t.id,"ip":t.ip,"name":t.name,"notes":t.notes,"enabled":t.enabled,"interval_minutes":t.interval_minutes,"notify_blocked":t.notify_blocked,"notify_tcp":t.notify_tcp,"last_check":t.last_check,"blocked":t.blocked,"probe_status":t.probe_status,"probe_expected":expected,"probe_answered":answered,"network_status":t.network_status,"duration_ms":last.duration_ms if last else None}
 @app.get("/api/targets")
-def get_targets(user=Depends(auth)):
+def get_targets():
  with Session() as db:
   ts=db.scalars(select(Target).order_by(Target.id.desc())).all()
   return [pack(t,db.scalar(select(Check).where(Check.target_id==t.id).order_by(desc(Check.checked_at)).limit(1))) for t in ts]
 @app.post("/api/targets",status_code=201)
-def add(data:TargetIn,background_tasks:BackgroundTasks,user=Depends(auth)):
+def add(data:TargetIn,background_tasks:BackgroundTasks):
  ip=norm_ip(data.ip)
  with Session() as db:
   if db.scalar(select(Target).where(Target.ip==ip)):raise HTTPException(409,"IP уже добавлен")
   t=Target(ip=ip,name=data.name.strip(),notes=data.notes.strip(),enabled=data.enabled,interval_minutes=data.interval_minutes,notify_blocked=data.notify_blocked,notify_tcp=data.notify_tcp);db.add(t);db.commit();db.refresh(t);tid=t.id
  background_tasks.add_task(run_check,tid);return {"id":tid,"ip":ip}
 @app.get("/api/targets/{tid}")
-def detail(tid:int,user=Depends(auth)):
+def detail(tid:int):
  with Session() as db:
   t=db.get(Target,tid)
   if not t:raise HTTPException(404,"IP не найден")
   cs=db.scalars(select(Check).where(Check.target_id==tid).order_by(desc(Check.checked_at)).limit(100)).all()
   return {"target":pack(t,cs[0] if cs else None),"checks":[{"checked_at":x.checked_at,"duration_ms":x.duration_ms,"blocked":x.blocked,"check":json.loads(x.check_data),"probe":json.loads(x.probe_data),"network":json.loads(x.network_data),"error":x.error} for x in cs]}
 @app.patch("/api/targets/{tid}")
-def patch(tid:int,data:TargetPatch,background_tasks:BackgroundTasks,user=Depends(auth)):
+def patch(tid:int,data:TargetPatch,background_tasks:BackgroundTasks):
  with Session() as db:
   t=db.get(Target,tid)
   if not t:raise HTTPException(404,"IP не найден")
@@ -238,14 +267,14 @@ def patch(tid:int,data:TargetPatch,background_tasks:BackgroundTasks,user=Depends
  if ip_changed and enabled:background_tasks.add_task(run_check,tid)
  return {"ok":True,"ip_changed":ip_changed,"check_scheduled":bool(ip_changed and enabled)}
 @app.delete("/api/targets/{tid}")
-def delete(tid:int,user=Depends(auth)):
+def delete(tid:int):
  with Session() as db:
   t=db.get(Target,tid)
   if not t:raise HTTPException(404,"IP не найден")
   db.delete(t);db.commit()
  return {"ok":True}
 @app.post("/api/targets/{tid}/check")
-def manual(tid:int,background_tasks:BackgroundTasks,user=Depends(auth)):
+def manual(tid:int,background_tasks:BackgroundTasks):
  with Session() as db:
   if not db.get(Target,tid):raise HTTPException(404,"IP не найден")
  background_tasks.add_task(run_check,tid);return {"ok":True}
