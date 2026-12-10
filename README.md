@@ -68,19 +68,30 @@ docker compose logs -f app
 
 ## Sprut.hub через MQTT
 
-IP Monitor может публиковать для каждого контролируемого IP отдельный MQTT-датчик присутствия. В MQTT отправляется retained-сообщение: `1` — TCP доступен, `0` — TCP недоступен. Используется TCP-статус IP Monitor, а не результат Probe или базы блокировок.
+IP Monitor публикует отдельный MQTT-датчик присутствия для каждого контролируемого IP. Используется именно TCP-статус IP Monitor: доступный IP = присутствие, недоступный IP = отсутствие. Проверки Cheburcheck и Probe на этот датчик не влияют.
 
-1. В Sprut.hub включите встроенный MQTT-брокер (порт по умолчанию `44444`).
-2. Создайте и запустите MQTT-контроллер, подключенный к брокеру Sprut.hub. Для локального брокера в контроллере Sprut.hub обычно указывают `localhost:44444`.
-3. Укажите в `.env` адрес брокера, доступный **из Docker-контейнера IP Monitor**. Если оба сервиса находятся на одном Raspberry Pi, укажите LAN-IP самого Raspberry Pi, а не `localhost` (внутри контейнера localhost указывает на контейнер).
-4. Установите `MQTT_ENABLED=true`, `MQTT_HOST=IP_RASPBERRY_PI`, при необходимости `MQTT_USERNAME` и `MQTT_PASSWORD`. Порт по умолчанию — `44444`.
-5. Импортируйте в Sprut.hub MQTT-шаблон из `spruthub/ip-monitor-presence.json` и перезапустите MQTT-контроллер. Шаблон использует сервис `MotionSensor` / характеристику `MotionDetected`.
-6. Пересоберите приложение: `docker compose up -d --build --force-recreate app`.
-7. После публикации retained-топиков перезапустите MQTT-контроллер Sprut.hub, чтобы он обнаружил новые устройства. При добавлении новых IP повторите перезапуск контроллера, если новые датчики не появились автоматически.
+### Настройка
 
-Топик датчика: `ip-monitor/<IP>/state`; сообщения публикуются с QoS 1 и retain. При подключении IP Monitor повторно публикует сохранённые TCP-состояния. При удалении IP или изменении адреса старый retained-топик очищается. На брокере также публикуется `ip-monitor/availability` со статусом `online/offline` (Last Will).
+1. В Sprut.hub включите встроенный MQTT-брокер (по умолчанию порт `44444`) и создайте отдельный MQTT-контроллер, подключённый к нему. Для самого контроллера Sprut.hub укажите `localhost:44444`.
+2. В `.env` IP Monitor укажите адрес брокера, доступный **из Docker-контейнера**. Если IP Monitor запущен на том же Raspberry Pi, что и Sprut.hub, укажите LAN-IP Raspberry Pi, а не `localhost`: внутри контейнера localhost указывает на контейнер.
+3. Включите MQTT и задайте параметры подключения:
+   - `MQTT_ENABLED=true`
+   - `MQTT_HOST=IP_RASPBERRY_PI`
+   - `MQTT_PORT=44444`
+   - при необходимости `MQTT_USERNAME` и `MQTT_PASSWORD` (те же учётные данные, что настроены на брокере).
+4. Импортируйте в Sprut.hub через раздел «Каталог» файл `spruthub/ip-monitor-occupancy.json`. Это проверенный шаблон сервиса `OccupancySensor` с характеристикой `OccupancyDetected`: payload `1` преобразуется в `true`, payload `0` — в `false`.
+5. Запустите MQTT-контроллер. Если он уже был запущен до публикации retained-сообщений, перезапустите его, чтобы Sprut.hub перечитал топики. При повторном импорте изменённого пользовательского шаблона используйте новое имя файла перед перезагрузкой шаблонов.
 
-Пример конфигурации находится в `.env.example`. Если Sprut.hub и IP Monitor работают на разных устройствах, в `MQTT_HOST` укажите IP-адрес Raspberry Pi со Sprut.hub. Если меняете `MQTT_TOPIC_PREFIX`, измените такой же префикс в `modelId` и `topicGet` файла шаблона.
+### Топики и диагностика
+
+- Состояние IP: `ip-monitor/<IP>/state`; payload `1` — TCP доступен, `0` — TCP недоступен.
+- Состояния публикуются с QoS 1 и флагом retain. Retain необходим Sprut.hub для первичного обнаружения MQTT-устройств.
+- При подключении к брокеру IP Monitor повторно публикует сохранённые TCP-состояния известных IP.
+- При удалении IP или изменении адреса старый retained-топик очищается.
+- `ip-monitor/availability` — служебный статус IP Monitor (`online`/`offline`, Last Will); это не датчик IP.
+- Для проверки используйте MQTT Explorer: убедитесь, что у топика `ip-monitor/<IP>/state` payload равен `1` или `0` и установлен Retained.
+
+Если меняете `MQTT_TOPIC_PREFIX`, измените такой же префикс в двух местах шаблона: `modelIds[0]` и `services[0].characteristics[0].link[0].topicGet`. После изменения параметров в `.env` перезапустите приложение: `docker compose restart app`. MQTT-переменные уже перечислены в `.env.example`, зависимость `paho-mqtt` включена в `requirements.txt`.
 
 ## Telegram
 
