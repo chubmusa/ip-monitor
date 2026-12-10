@@ -23,20 +23,30 @@ _probe_last_request=0.0
 
 _mqtt_client=None
 _mqtt_pending_clears=set()
+_mqtt_pending_states={}
 
 def mqtt_topic(ip):
  prefix=os.getenv("MQTT_TOPIC_PREFIX","ip-monitor").strip("/") or "ip-monitor"
  return f"{prefix}/{ip}/state"
 
 def mqtt_publish(ip,status):
+ if status not in ("reachable","unreachable"):return
+ _mqtt_pending_states[ip]=status
  client=_mqtt_client
- if status not in ("reachable","unreachable") or client is None or not client.is_connected():return
+ if client is None or not client.is_connected():
+  log.info("MQTT state queued until broker connection: ip=%s status=%s",ip,status)
+  return
  try:
   info=client.publish(mqtt_topic(ip),payload="1" if status=="reachable" else "0",qos=1,retain=True)
-  if info.rc!=mqtt.MQTT_ERR_SUCCESS:log.warning("MQTT publish failed for %s: rc=%s",ip,info.rc)
- except Exception:log.exception("MQTT publish failed for %s",ip)
+  if info.rc==mqtt.MQTT_ERR_SUCCESS:
+   _mqtt_pending_states.pop(ip,None)
+   log.info("MQTT state queued for publish: ip=%s status=%s topic=%s retain=true",ip,status,mqtt_topic(ip))
+  else:log.warning("MQTT publish failed for %s: rc=%s; state remains queued",ip,info.rc)
+ except Exception:
+  log.exception("MQTT publish failed for %s; state remains queued",ip)
 
 def mqtt_clear(ip):
+ _mqtt_pending_states.pop(ip,None)
  client=_mqtt_client
  if client is None:return
  topic=mqtt_topic(ip)
@@ -53,9 +63,12 @@ def mqtt_sync():
  try:
   with Session() as db:
    rows=db.scalars(select(Target)).all()
+   published=0
    for target in rows:
     if target.network_status in ("reachable","unreachable"):
      mqtt_publish(target.ip,target.network_status)
+     published+=1
+   log.info("MQTT state synchronization completed: eligible=%s queued=%s",published,len(_mqtt_pending_states))
  except Exception:log.exception("MQTT state synchronization failed")
 
 def mqtt_start():
