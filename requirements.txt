@@ -4,3 +4,4 @@ sqlalchemy==2.0.40
 psycopg[binary]==3.2.9
 httpx==0.28.1
 apscheduler==3.11.0
+paho-mqtt==2.1.0
