@@ -64,4 +64,4 @@ async function openProbe(id){
    <details class="probe-details"><summary>Технические данные Probe (SSE)</summary><pre>${esc(JSON.stringify(p,null,2))}</pre></details>`;
  }catch(e){$("probe-target").textContent="Не удалось загрузить результаты";$("probe-content").innerHTML='<div class="probe-empty">'+esc(e.message)+'</div>'}
 }
-\nload();setInterval(load,30000);
+load();setInterval(load,30000);
